@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED Matrix Video Player</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 18px 12px 35px;
+  background: #050607;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+
+h1 {
+  color: #00d8ed;
+  letter-spacing: 5px;
+  font-size: 32px;
+  text-shadow: 0 0 12px #00d8ed;
+}
+
+.subtitle {
+  color: #999;
+  margin-bottom: 25px;
+}
+
+.panel {
+  max-width: 680px;
+  margin: 15px auto;
+  padding: 20px 12px;
+  background: #101318;
+  border: 1px solid #292e38;
+  border-radius: 18px;
+}
+
+button, .file-label, .save-link {
+  border: none;
+  border-radius: 12px;
+  padding: 15px 18px;
+  font-size: 15px;
+  font-weight: bold;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+
+.file-label {
+  background: #00bfd5;
+  color: #061014;
+  min-width: 220px;
+}
+
+input[type=file] { display: none; }
+
+.mode-title {
+  color: #aaa;
+  letter-spacing: 2px;
+}
+
+.mode-row, .controls {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.mode-btn {
+  background: #222a34;
+  color: white;
+  min-width: 140px;
+  border: 1px solid #3b4350;
+}
+
+.mode-btn.active {
+  background: #00bfd5;
+  color: black;
+}
+
+.preview-wrap {
+  max-width: 680px;
+  margin: 20px auto;
+  background: black;
+  border: 3px solid #292e38;
+  border-radius: 15px;
+  overflow: hidden;
+  line-height: 0;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: black;
+}
+
+.play { background: #00c95b; color: white; }
+.pause { background: #ff9900; color: white; }
+
+.download {
+  display: block;
+  width: 100%;
+  max-width: 510px;
+  margin: 20px auto 0;
+  background: #8044f5;
+  color: white;
+}
+
+.save-link {
+  display: none;
+  width: 100%;
+  max-width: 510px;
+  margin: 12px auto;
+  background: #00c95b;
+  color: white;
+}
+
+button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.status {
+  color: #00d8ed;
+  min-height: 24px;
+  margin-top: 20px;
+}
+
+.fps { color: #00e777; }
+
+#sourceVideo {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  left: -10px;
+  top: -10px;
+  opacity: 0;
+}
+
+</style>
+</head>
+
+<body>
+
+<h1>LED MATRIX</h1>
+<p class="subtitle">REALISTIC DIGITAL LED VIDEO PLAYER</p>
+
+<section class="panel">
+  <label class="file-label" for="videoFile">
+    CHOOSE VIDEO
+  </label>
+  <input id="videoFile" type="file" accept="video/*">
+</section>
+
+<section class="panel">
+  <p class="mode-title">SELECT LED DISPLAY MODE</p>
+
+  <div class="mode-row">
+    <button id="colourBtn" class="mode-btn active">
+      🌈 COLOUR
+    </button>
+
+    <button id="bwBtn" class="mode-btn">
+      ⚫ BLACK & WHITE
+    </button>
+  </div>
+</section>
+
+<div class="preview-wrap">
+  <canvas id="ledCanvas" width="640" height="360"></canvas>
+</div>
+
+<section class="panel">
+
+  <div class="controls">
+    <button id="playBtn" class="play" disabled>▶ PLAY</button>
+    <button id="pauseBtn" class="pause" disabled>Ⅱ PAUSE</button>
+  </div>
+
+  <button id="downloadBtn" class="download" disabled>
+    ↓ RECORD LED VIDEO
+  </button>
+
+  <a id="saveVideoBtn"
+     class="save-link"
+     download="LED_Matrix_Video.webm">
+     📥 SAVE YOUR LED VIDEO
+  </a>
+
+  <p id="status" class="status">
+    Choose a video to begin.
+  </p>
+
+  <p id="fps" class="fps">RENDER: WAITING</p>
+
+</section>
+
+<video id="sourceVideo" playsinline preload="auto"></video>
+
+<script>
+(() => {
+'use strict';
+
+const video = document.getElementById('sourceVideo');
+const fileInput = document.getElementById('videoFile');
+const canvas = document.getElementById('ledCanvas');
+const ctx = canvas.getContext('2d');
+
+const sample = document.createElement('canvas');
+const sampleCtx = sample.getContext('2d', {
+  willReadFrequently: true
+});
+
+const colourBtn = document.getElementById('colourBtn');
+const bwBtn = document.getElementById('bwBtn');
+const playBtn = document.getElementById('playBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const saveVideoBtn = document.getElementById('saveVideoBtn');
+
+const statusEl = document.getElementById('status');
+const fpsEl = document.getElementById('fps');
+
+let mode = 'colour';
+let ready = false;
+let objectURL = null;
+let renderHandle = null;
+let frameCallbackMode = false;
+
+let recorder = null;
+let recordingStream = null;
+let recording = false;
+let chunks = [];
+let finishingRecording = false;
+let lastSaveURL = null;
+
+const CELL = 7;
+const LED_W = 5;
+const LED_H = 4;
+
+function status(message) {
+  statusEl.textContent = message;
+}
+
+function clearSaveButton() {
+  saveVideoBtn.style.display = 'none';
+  saveVideoBtn.removeAttribute('href');
+
+  if (lastSaveURL) {
+    URL.revokeObjectURL(lastSaveURL);
+    lastSaveURL = null;
+  }
+}
+
+function stopRenderer() {
+  if (renderHandle === null) return;
+
+  if (frameCallbackMode &&
+      video.cancelVideoFrameCallback) {
+    video.cancelVideoFrameCallback(renderHandle);
+  } else {
+    cancelAnimationFrame(renderHandle);
+  }
+
+  renderHandle = null;
+}
+
+function drawLED() {
+  if (!ready || !video.videoWidth) return;
+
+  try {
+    sampleCtx.drawImage(
+      video, 0, 0, sample.width, sample.height
+    );
+
+    const pixels = sampleCtx.getImageData(
+      0, 0, sample.width, sample.height
+    ).data;
+
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (let y = 0; y < sample.height; y++) {
+      for (let x = 0; x < sample.width; x++) {
+
+        const i = (y * sample.width + x) * 4;
+
+        let r = pixels[i];
+        let g = pixels[i + 1];
+        let b = pixels[i + 2];
+
+        const lum =
+          0.2126 * r +
+          0.7152 * g +
+          0.0722 * b;
+
+        if (lum < 7) continue;
+
+        if (mode === 'bw') {
+          r = g = b = Math.round(lum);
+        }
+
+        const brightness = Math.min(
+          1, Math.max(0.12, lum / 255 + 0.12)
+        );
+
+        const px = x * CELL + 1;
+        const py = y * CELL + 1;
+
+        ctx.fillStyle =
+          `rgba(${r},${g},${b},${brightness})`;
+
+        ctx.fillRect(px, py, LED_W, LED_H);
+
+        ctx.fillStyle =
+          `rgba(255,255,255,${brightness * 0.12})`;
+
+        ctx.fillRect(px + 1, py, LED_W - 2, 1);
+      }
+    }
+
+  } catch (error) {
+    status('Rendering error: ' + error.message);
+  }
+}
+
+function renderLoop() {
+  if (!ready || video.paused || video.ended) {
+    stopRenderer();
+    return;
+  }
+
+  drawLED();
+
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    frameCallbackMode = true;
+    renderHandle = video.requestVideoFrameCallback(renderLoop);
+  } else {
+    frameCallbackMode = false;
+    renderHandle = requestAnimationFrame(renderLoop);
+  }
+}
+
+function startRenderer() {
+  stopRenderer();
+
+  if (!ready || video.paused || video.ended) return;
+
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    frameCallbackMode = true;
+    renderHandle = video.requestVideoFrameCallback(renderLoop);
+  } else {
+    frameCallbackMode = false;
+    renderHandle = requestAnimationFrame(renderLoop);
+  }
+}
+
+function setMode(next) {
+  mode = next;
+
+  colourBtn.classList.toggle('active', mode === 'colour');
+  bwBtn.classList.toggle('active', mode === 'bw');
+
+  if (ready) drawLED();
+
+  status(mode === 'colour'
+    ? 'Colour mode selected.'
+    : 'Black & White mode selected.');
+}
+
+colourBtn.addEventListener('click', () => setMode('colour'));
+bwBtn.addEventListener('click', () => setMode('bw'));
+
+fileInput.addEventListener('change', () => {
+
+  const file = fileInput.files[0];
+  if (!file) return;
+
+  if (recording) {
+    status('Please wait until recording finishes.');
+    return;
+  }
+
+  stopRenderer();
+  ready = false;
+  video.pause();
+
+  clearSaveButton();
+
+  playBtn.disabled = true;
+  pauseBtn.disabled = true;
+  downloadBtn.disabled = true;
+
+  if (objectURL) URL.revokeObjectURL(objectURL);
+
+  objectURL = URL.createObjectURL(file);
+  video.src = objectURL;
+  video.load();
+
+  status('Loading video...');
+  fpsEl.textContent = 'RENDER: LOADING';
+});
+
+video.addEventListener('loadedmetadata', () => {
+
+  if (!video.videoWidth || !video.videoHeight) return;
+
+  const scale = Math.min(
+    1,
+    720 / video.videoWidth,
+    720 / video.videoHeight
+  );
+
+  const w = Math.floor(video.videoWidth * scale);
+  const h = Math.floor(video.videoHeight * scale);
+
+  canvas.width = Math.max(
+    CELL, Math.floor(w / CELL) * CELL
+  );
+
+  canvas.height = Math.max(
+    CELL, Math.floor(h / CELL) * CELL
+  );
+
+  sample.width = Math.max(
+    1, Math.floor(canvas.width / CELL)
+  );
+
+  sample.height = Math.max(
+    1, Math.floor(canvas.height / CELL)
+  );
+});
+
+video.addEventListener('loadeddata', () => {
+
+  ready = true;
+  drawLED();
+
+  playBtn.disabled = false;
+  pauseBtn.disabled = false;
+  downloadBtn.disabled = false;
+
+  status('Video loaded successfully. Press PLAY.');
+  fpsEl.textContent = 'RENDER: READY';
+});
+
+video.addEventListener('error', () => {
+  ready = false;
+  stopRenderer();
+
+  status('Unable to load video. Try another file.');
+  fpsEl.textContent = 'RENDER: ERROR';
+});
+
+video.addEventListener('play', () => {
+  startRenderer();
+  fpsEl.textContent = 'RENDER: PLAYING';
+});
+
+video.addEventListener('pause', () => {
+  stopRenderer();
+
+  if (ready) {
+    drawLED();
+    fpsEl.textContent = 'RENDER: PAUSED';
+  }
+});
+
+video.addEventListener('seeked', () => {
+  if (ready) drawLED();
+});
+
+function finishRecording() {
+  if (!recording || finishingRecording || !recorder) return;
+
+  finishingRecording = true;
+  status('Finalizing video...');
+
+  try {
+    // Ask MediaRecorder to deliver any buffered data.
+    if (recorder.state === 'recording') {
+      recorder.requestData();
+    }
+
+    // Give the browser time to deliver the final dataavailable event.
+    setTimeout(() => {
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+    }, 500);
+
+  } catch (error) {
+    status('Could not finalize recording: ' + error.message);
+
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+  }
+}
+
+video.addEventListener('ended', () => {
+  stopRenderer();
+  drawLED();
+
+  fpsEl.textContent = 'RENDER: FINISHED';
+
+  if (recording) finishRecording();
+});
+
+playBtn.addEventListener('click', async () => {
+
+  if (!ready) return;
+
+  try {
+    if (video.ended) video.currentTime = 0;
+    await video.play();
+  } catch (error) {
+    status('Playback could not start. Try again.');
+  }
+});
+
+pauseBtn.addEventListener('click', () => {
+  if (ready && !recording) video.pause();
+});
+
+downloadBtn.addEventListener('click', async () => {
+
+  if (!ready || recording) return;
+
+  if (!window.MediaRecorder || !canvas.captureStream) {
+    status('Your browser does not support video recording.');
+    return;
+  }
+
+  if (!video.duration || !Number.isFinite(video.duration)) {
+    status('Video duration is unavailable.');
+    return;
+  }
+
+  const mimeTypes = [
+    'video/webm;codecs=vp8',
+    'video/webm;codecs=vp9',
+    'video/webm'
+  ];
+
+  const mimeType = mimeTypes.find(type =>
+    MediaRecorder.isTypeSupported(type)
+  );
+
+  if (!mimeType) {
+    status('WebM recording is not supported.');
+    return;
+  }
+
+  clearSaveButton();
+
+  video.pause();
+
+  try {
+
+    video.currentTime = 0;
+
+    await new Promise((resolve, reject) => {
+
+      if (video.readyState >= 2 &&
+          video.currentTime === 0) {
+        resolve();
+        return;
+      }
+
+      const onSeek = () => {
+        cleanup();
+        resolve();
+      };
+
+      const onError = () => {
+        cleanup();
+        reject(new Error('Could not seek to beginning.'));
+      };
+
+      const cleanup = () => {
+        video.removeEventListener('seeked', onSeek);
+        video.removeEventListener('error', onError);
+      };
+
+      video.addEventListener('seeked', onSeek, { once: true });
+      video.addEventListener('error', onError, { once: true });
+    });
+
+    drawLED();
+
+    recordingStream = canvas.captureStream(30);
+
+    // Audio is optional; video recording continues without it.
+    if (typeof video.captureStream === 'function') {
+      try {
+        const sourceStream = video.captureStream();
+
+        sourceStream.getAudioTracks().forEach(track => {
+          recordingStream.addTrack(track);
+        });
+      } catch (error) {
+        // Continue without audio.
+      }
+    }
+
+    chunks = [];
+    finishingRecording = false;
+
+    recorder = new MediaRecorder(recordingStream, {
+      mimeType,
+      videoBitsPerSecond: 7000000
+    });
+
+    recorder.ondataavailable = event => {
+      if (event.data && event.data.size > 0) {
+        chunks.push(event.data);
+      }
+    };
+
+    recorder.onerror = () => {
+      recording = false;
+      finishingRecording = false;
+      downloadBtn.disabled = false;
+      downloadBtn.textContent = '↓ RECORD LED VIDEO';
+      status('Recording error. Please try again.');
+    };
+
+    recorder.onstop = () => {
+
+      recording = false;
+      finishingRecording = false;
+
+      if (recordingStream) {
+        recordingStream.getTracks().forEach(track => track.stop());
+        recordingStream = null;
+      }
+
+      const blob = new Blob(chunks, { type: mimeType });
+
+      downloadBtn.disabled = false;
+      downloadBtn.textContent = '↓ RECORD AGAIN';
+
+      if (!blob.size) {
+        status('Recording is empty. Please try again.');
+        return;
+      }
+
+      lastSaveURL = URL.createObjectURL(blob);
+
+      saveVideoBtn.href = lastSaveURL;
+      saveVideoBtn.style.display = 'block';
+
+      status('Video ready! Tap SAVE YOUR LED VIDEO.');
+      fpsEl.textContent = 'RENDER: READY';
+    };
+
+    recording = true;
+
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = 'RECORDING...';
+
+    // A timeslice asks the browser to periodically deliver video data.
+    recorder.start(1000);
+
+    status('Recording LED video...');
+
+    await video.play();
+
+    startRenderer();
+
+  } catch (error) {
+
+    recording = false;
+    finishingRecording = false;
+
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+
+    if (recordingStream) {
+      recordingStream.getTracks().forEach(track => track.stop());
+      recordingStream = null;
+    }
+
+    downloadBtn.disabled = false;
+    downloadBtn.textContent = '↓ RECORD LED VIDEO';
+
+    status('Could not start recording: ' + error.message);
+  }
+});
+
+saveVideoBtn.addEventListener('click', () => {
+  if (!lastSaveURL) {
+    status('No recorded video is available.');
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  stopRenderer();
+
+  if (objectURL) URL.revokeObjectURL(objectURL);
+});
+
+})();
+</script>
+
+</body>
+</html>
